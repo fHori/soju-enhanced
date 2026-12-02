@@ -22,6 +22,15 @@ wired into core `soju` through thin generic hooks in [`ext.go`](ext.go) and [`ex
 
 See [ext/README.md](ext/README.md) for how to add new extensions.
 
+## Docker
+
+Multi-arch images (`linux/amd64`, `linux/arm64`) are published to GHCR as a
+drop-in replacement for `codeberg.org/emersion/soju:latest`:
+
+    docker pull ghcr.io/fhori/soju-enhanced:latest
+
+Available tags: `:latest`, `:edge`, `:sha-<short>`, and `v*` release tags.
+
 ## Usage
 
 * [Getting started]
