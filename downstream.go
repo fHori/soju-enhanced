@@ -286,8 +286,6 @@ var passthroughDownstreamCaps = map[string]string{
 
 	"draft/extended-monitor":  "",
 	"draft/message-redaction": "",
-
-	seedpoolEnhancedCap: "",
 }
 
 // permanentIsupport is the set of ISUPPORT tokens that are always passed
@@ -3849,6 +3847,12 @@ func (dc *downstreamConn) handleMessageRegistered(ctx context.Context, msg *irc.
 			}}
 		}
 	default:
+		if handled, err := extHandleDownstream(ctx, dc, msg); err != nil {
+			return err
+		} else if handled {
+			return nil
+		}
+
 		dc.logger.Debugf("unhandled message: %v", msg)
 
 		if dc.network == nil {
@@ -4193,7 +4197,7 @@ func sendNames(ctx context.Context, dc *downstreamConn, ch *upstreamChannel) {
 	for _, msg := range msgs {
 		dc.SendMessage(ctx, msg)
 	}
-	sendSPGroups(ctx, dc, ch)
+	extOnSendNames(ctx, dc, ch)
 }
 
 func sanityCheckWebPushEndpoint(endpoint string) error {

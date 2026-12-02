@@ -9,86 +9,8 @@ import (
 	"gopkg.in/irc.v4"
 
 	"codeberg.org/emersion/soju/database"
-	"codeberg.org/emersion/soju/xirc"
+	"codeberg.org/emersion/soju/ext/seedpool"
 )
-
-func TestSPChannelGroups_Unit(t *testing.T) {
-	prefix := &irc.Prefix{Name: "SeedServ", User: "SeedServ", Host: "irc.seedpool.org"}
-	payload := `{"groups":[{"name":"User","position":10,"users":["charlie","alice"]},{"name":"Sysop","position":100,"users":["bob"]}]}`
-
-	groups, err := parseSPGroups(prefix, payload, xirc.CaseMappingASCII)
-	if err != nil {
-		t.Fatalf("parseSPGroups failed: %v", err)
-	}
-
-	// Move alice to VIP (unknown position -> below lowest existing position 10 -> 9),
-	// rename bob -> bob2, remove charlie.
-	groups.setMember(prefix, "alice", "VIP")
-	groups.renameNick("bob", "bob2")
-	groups.removeNick("charlie")
-
-	msg, err := groups.toMessage("#seedpool", &irc.Prefix{Name: "fallback"})
-	if err != nil {
-		t.Fatalf("toMessage failed: %v", err)
-	}
-	if msg.Command != "SPGROUPS" {
-		t.Fatalf("unexpected command %q", msg.Command)
-	}
-	if msg.Prefix == nil || msg.Prefix.Name != "SeedServ" {
-		t.Fatalf("unexpected prefix: %+v", msg.Prefix)
-	}
-	if msg.Params[0] != "#seedpool" {
-		t.Fatalf("unexpected channel param: %q", msg.Params[0])
-	}
-
-	var decoded spGroupsPayload
-	if err := json.Unmarshal([]byte(msg.Params[1]), &decoded); err != nil {
-		t.Fatalf("json.Unmarshal failed: %v", err)
-	}
-
-	want := spGroupsPayload{
-		Groups: []spGroupJSON{
-			{Name: "Sysop", Position: 100, Users: []string{"bob2"}},
-			{Name: "VIP", Position: 9, Users: []string{"alice"}},
-		},
-	}
-	if !reflect.DeepEqual(decoded, want) {
-		t.Fatalf("got %+v, want %+v", decoded, want)
-	}
-
-	// Updating nick casing should preserve the latest nick case and work after casemap change.
-	groups.setCaseMapping(xirc.CaseMappingRFC1459)
-	groups.setMember(prefix, "[Alice]", "Sysop")
-	groups.renameNick("{alice}", "[ALICE]")
-	groups.removeNick("bob2")
-
-	msg, err = groups.toMessage("#seedpool", nil)
-	if err != nil {
-		t.Fatalf("toMessage failed after casemap change: %v", err)
-	}
-	if !strings.Contains(msg.Params[1], `"[ALICE]"`) {
-		t.Fatalf("expected [ALICE] in payload, got %s", msg.Params[1])
-	}
-
-	// Empty channel serializes as {"groups":[]}.
-	groups.removeNick("{alice}")
-	groups.removeNick("alice")
-	msg, err = groups.toMessage("#seedpool", nil)
-	if err != nil {
-		t.Fatalf("toMessage failed for empty groups: %v", err)
-	}
-	if msg.Params[1] != `{"groups":[]}` {
-		t.Fatalf("got %s, want {\"groups\":[]}", msg.Params[1])
-	}
-
-	// Invalid payloads should return an error.
-	if _, err := parseSPGroups(prefix, `{not json`, xirc.CaseMappingASCII); err == nil {
-		t.Fatalf("expected error for malformed JSON")
-	}
-	if _, err := parseSPGroups(prefix, `{}`, xirc.CaseMappingASCII); err == nil {
-		t.Fatalf("expected error when groups field is missing")
-	}
-}
 
 func registerUpstreamWithCaps(t *testing.T, c ircConn, advertisedCaps string) {
 	t.Helper()
@@ -163,14 +85,14 @@ func registerDownstreamWithCaps(t *testing.T, c ircConn, network *database.Netwo
 	if len(ls.Params) < 3 || ls.Params[1] != "LS" {
 		t.Fatalf("expected CAP LS reply, got %v", ls)
 	}
-	if !strings.Contains(ls.Params[2], seedpoolEnhancedCap) {
-		t.Fatalf("expected %q in CAP LS, got %q", seedpoolEnhancedCap, ls.Params[2])
+	if !strings.Contains(ls.Params[2], seedpool.EnhancedCap) {
+		t.Fatalf("expected %q in CAP LS, got %q", seedpool.EnhancedCap, ls.Params[2])
 	}
 
 	if requestEnhanced {
 		c.WriteMessage(&irc.Message{
 			Command: "CAP",
-			Params:  []string{"REQ", seedpoolEnhancedCap},
+			Params:  []string{"REQ", seedpool.EnhancedCap},
 		})
 		ack := expectMessage(t, c, "CAP")
 		if len(ack.Params) < 3 || ack.Params[1] != "ACK" {
@@ -223,15 +145,15 @@ func TestServer_seedpoolEnhanced(t *testing.T) {
 
 	uc := mustAccept(t, upstream)
 	defer uc.Close()
-	registerUpstreamWithCaps(t, uc, "multi-prefix "+seedpoolEnhancedCap)
+	registerUpstreamWithCaps(t, uc, "multi-prefix "+seedpool.EnhancedCap)
 
 	// Connect one enhanced downstream and one plain downstream.
 	dcEnhanced := createTestDownstream(t, srv)
 	defer dcEnhanced.Close()
 	initEnhanced := registerDownstreamWithCaps(t, dcEnhanced, network, true)
 	for _, m := range findMessages(initEnhanced, "CAP") {
-		if len(m.Params) >= 3 && m.Params[1] == "DEL" && strings.Contains(m.Params[2], seedpoolEnhancedCap) {
-			t.Fatalf("unexpected CAP DEL for %s when upstream supports it: %v", seedpoolEnhancedCap, m)
+		if len(m.Params) >= 3 && m.Params[1] == "DEL" && strings.Contains(m.Params[2], seedpool.EnhancedCap) {
+			t.Fatalf("unexpected CAP DEL for %s when upstream supports it: %v", seedpool.EnhancedCap, m)
 		}
 	}
 
@@ -313,12 +235,12 @@ func TestServer_seedpoolEnhanced(t *testing.T) {
 	if len(spgroups) != 1 {
 		t.Fatalf("reconnected enhanced downstream expected 1 SPGROUPS, got %d: %v", len(spgroups), reconnectMsgs)
 	}
-	var payload spGroupsPayload
+	var payload seedpool.GroupsPayload
 	if err := json.Unmarshal([]byte(spgroups[0].Params[1]), &payload); err != nil {
 		t.Fatalf("invalid synthesized SPGROUPS JSON: %v", err)
 	}
-	want := spGroupsPayload{
-		Groups: []spGroupJSON{
+	want := seedpool.GroupsPayload{
+		Groups: []seedpool.GroupJSON{
 			{Name: "User", Position: 10, Users: []string{testUsername}},
 			{Name: "VIP", Position: 9, Users: []string{"alice2"}},
 		},
@@ -361,12 +283,12 @@ func TestServer_seedpoolEnhancedUnsupportedUpstream(t *testing.T) {
 
 	foundDel := false
 	for _, m := range findMessages(msgs, "CAP") {
-		if len(m.Params) >= 3 && m.Params[1] == "DEL" && strings.Contains(m.Params[2], seedpoolEnhancedCap) {
+		if len(m.Params) >= 3 && m.Params[1] == "DEL" && strings.Contains(m.Params[2], seedpool.EnhancedCap) {
 			foundDel = true
 			break
 		}
 	}
 	if !foundDel {
-		t.Fatalf("expected CAP DEL %s when upstream does not support it, got %v", seedpoolEnhancedCap, msgs)
+		t.Fatalf("expected CAP DEL %s when upstream does not support it, got %v", seedpool.EnhancedCap, msgs)
 	}
 }

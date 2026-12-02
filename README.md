@@ -1,9 +1,26 @@
-# [soju]
+# soju-enhanced
 
-soju is a user-friendly IRC bouncer. soju connects to upstream IRC servers on
+`soju-enhanced` is a fork of [soju] adding a modular `ext/` extension hook layer
+and native support for custom IRCv3 capabilities without cluttering upstream
+files.
+
+[soju] is a user-friendly IRC bouncer. soju connects to upstream IRC servers on
 behalf of the user to provide extra functionality. soju supports many features
 such as multiple users, numerous [IRCv3] extensions, chat history playback and
 detached channels. It is well-suited for both small and large deployments.
+
+## Extensions
+
+Custom protocol extensions live as self-contained Go packages under [`ext/`](ext/README.md),
+wired into core `soju` through thin generic hooks in [`ext.go`](ext.go) and [`ext/ext.go`](ext/ext.go):
+
+- **`ext/seedpool` (`seedpool/enhanced`)**:
+  - Automatically negotiates `seedpool/enhanced` with upstream servers and exposes it as a passthrough capability to downstream clients (or sends `CAP DEL` when an upstream doesn't support it).
+  - Caches per-channel `SPGROUPS` and `SPJOIN` group state across `NICK`, `PART`, `KICK`, `QUIT`, and `CASEMAPPING` updates.
+  - Replays synthesized `SPGROUPS` right after `RPL_ENDOFNAMES` when enhanced clients attach, reconnect, or issue `NAMES`.
+  - Filters live `SPGROUPS` and `SPJOIN` broadcasts to attached downstream clients with `seedpool/enhanced` enabled.
+
+See [ext/README.md](ext/README.md) for how to add new extensions.
 
 ## Usage
 
@@ -35,8 +52,8 @@ build with PAM authentication support, set `GOFLAGS="-tags=pam"`.
 
 ## Contributing
 
-Send patches on [Codeberg] and report bugs on the [issue tracker].
-Discuss in [#soju on Libera Chat][IRC channel].
+Upstream `soju`: send patches on [Codeberg] and report bugs on the [issue tracker],
+or discuss in [#soju on Libera Chat][IRC channel].
 
 ## License
 
