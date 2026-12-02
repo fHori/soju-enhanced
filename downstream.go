@@ -421,11 +421,7 @@ func newDownstreamConn(srv *Server, ic ircConn, id uint64) *downstreamConn {
 		metadataSubs: map[string]bool{},
 		registration: new(downstreamRegistration),
 	}
-	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
-		dc.hostname = host
-	} else {
-		dc.hostname = remoteAddr
-	}
+	dc.hostname = srvConfig.ResolveDownstreamAddr(remoteAddr)
 	for k, v := range permanentDownstreamCaps {
 		dc.caps.Available[k] = v
 	}

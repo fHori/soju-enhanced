@@ -22,6 +22,11 @@ wired into core `soju` through thin generic hooks in [`ext.go`](ext.go) and [`ex
 
 See [ext/README.md](ext/README.md) for how to add new extensions.
 
+## Features
+
+- **`downstream-hostmask` (`soju.conf`)**:
+  - Maps downstream client IPs, CIDRs, or a `default` fallback for unmatched visitors to custom IRC hostmasks (longest-prefix match, IPv4-mapped IPv6 unmapping, reloadable via `SIGHUP`) while preserving real client IPs in server logs and `accept-proxy-ip` checks.
+
 ## Docker
 
 Multi-arch images (`linux/amd64`, `linux/arm64`) are published to GHCR as a

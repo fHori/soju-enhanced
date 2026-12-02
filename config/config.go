@@ -3,11 +3,13 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"codeberg.org/emersion/go-scfg"
 
@@ -81,6 +83,11 @@ type FileUpload struct {
 	Source string
 }
 
+type HostmaskRule struct {
+	Prefix netip.Prefix
+	Host   string
+}
+
 type BasicServer struct {
 	Hostname                  string
 	Title                     string
@@ -89,6 +96,8 @@ type BasicServer struct {
 	HTTPIngress               string
 	AcceptProxyIPs            IPSet
 	AcceptProxyUnix           bool
+	DownstreamHostmasks       []HostmaskRule
+	DefaultDownstreamHostmask string
 	MaxUserNetworks           int
 	UpstreamUserIPs           []*net.IPNet
 	DisableInactiveUsersDelay time.Duration
@@ -150,11 +159,14 @@ func Load(filename string) (*Server, error) {
 		Auth         []struct {
 			Params []string `scfg:",param"`
 		} `scfg:"auth"`
-		FileUpload          []string `scfg:"file-upload"`
-		HTTPOrigin          []string `scfg:"http-origin"`
-		HTTPIngress         string   `scfg:"http-ingress"`
-		AcceptProxyIP       []string `scfg:"accept-proxy-ip"`
-		AcceptProxyUnix     string   `scfg:"accept-proxy-unix"`
+		FileUpload         []string `scfg:"file-upload"`
+		HTTPOrigin         []string `scfg:"http-origin"`
+		HTTPIngress        string   `scfg:"http-ingress"`
+		AcceptProxyIP      []string `scfg:"accept-proxy-ip"`
+		AcceptProxyUnix    string   `scfg:"accept-proxy-unix"`
+		DownstreamHostmask []struct {
+			Params []string `scfg:",param"`
+		} `scfg:"downstream-hostmask"`
 		MaxUserNetworks     int      `scfg:"max-user-networks"`
 		UpstreamUserIP      []string `scfg:"upstream-user-ip"`
 		DisableInactiveUser string   `scfg:"disable-inactive-user"`
@@ -288,6 +300,30 @@ func Load(filename string) (*Server, error) {
 		}
 		srv.AcceptProxyUnix = b
 	}
+	for _, rule := range raw.DownstreamHostmask {
+		if len(rule.Params) != 2 {
+			return nil, fmt.Errorf("directive downstream-hostmask: expected exactly 2 parameters, got %d", len(rule.Params))
+		}
+		target, host := rule.Params[0], rule.Params[1]
+		if err := validateHostmask(host); err != nil {
+			return nil, err
+		}
+		if target == "default" {
+			if srv.DefaultDownstreamHostmask != "" {
+				return nil, fmt.Errorf("directive downstream-hostmask: duplicate default hostmask")
+			}
+			srv.DefaultDownstreamHostmask = host
+			continue
+		}
+		p, err := parseHostmaskPrefix(target)
+		if err != nil {
+			return nil, err
+		}
+		srv.DownstreamHostmasks = append(srv.DownstreamHostmasks, HostmaskRule{
+			Prefix: p,
+			Host:   host,
+		})
+	}
 	srv.MaxUserNetworks = raw.MaxUserNetworks
 	var hasIPv4, hasIPv6 bool
 	for _, s := range raw.UpstreamUserIP {
@@ -355,4 +391,84 @@ func parseDriverSource(name string, params []string) (driver, source string, err
 		err = fmt.Errorf("directive %v requires exactly 1 or 2 parameters", name)
 	}
 	return driver, source, err
+}
+
+func validateHostmask(host string) error {
+	if host == "" {
+		return fmt.Errorf("directive downstream-hostmask: hostmask cannot be empty")
+	}
+	for _, r := range host {
+		if unicode.IsSpace(r) || r < 0x20 || r == 0x7f || r == '!' || r == '@' || r == ':' {
+			return fmt.Errorf("directive downstream-hostmask: invalid character %q in hostmask %q", r, host)
+		}
+	}
+	return nil
+}
+
+func parseHostmaskPrefix(target string) (netip.Prefix, error) {
+	if strings.Contains(target, "/") {
+		p, err := netip.ParsePrefix(target)
+		if err != nil {
+			return netip.Prefix{}, fmt.Errorf("directive downstream-hostmask: invalid CIDR %q: %v", target, err)
+		}
+		if p.Addr().Is4In6() && p.Bits() >= 96 {
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+		}
+		return p.Masked(), nil
+	}
+	addr, err := netip.ParseAddr(target)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("directive downstream-hostmask: invalid IP %q: %v", target, err)
+	}
+	if addr.Zone() != "" {
+		return netip.Prefix{}, fmt.Errorf("directive downstream-hostmask: IP zone is not allowed in %q", target)
+	}
+	addr = addr.Unmap()
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
+}
+
+// ResolveDownstreamHost returns the configured hostmask for addr using
+// longest-prefix match, falling back to DefaultDownstreamHostmask or the
+// unmapped IP string.
+func (cfg *BasicServer) ResolveDownstreamHost(addr netip.Addr) string {
+	if !addr.IsValid() {
+		return cfg.DefaultDownstreamHostmask
+	}
+	unmapped := addr.Unmap()
+	matchAddr := unmapped.WithZone("")
+	bestBits := -1
+	bestHost := ""
+	for _, rule := range cfg.DownstreamHostmasks {
+		if rule.Prefix.Contains(matchAddr) && rule.Prefix.Bits() > bestBits {
+			bestBits = rule.Prefix.Bits()
+			bestHost = rule.Host
+		}
+	}
+	if bestHost != "" {
+		return bestHost
+	}
+	if cfg.DefaultDownstreamHostmask != "" {
+		return cfg.DefaultDownstreamHostmask
+	}
+	return unmapped.String()
+}
+
+// ResolveDownstreamAddr extracts an IP address from remoteAddr (typically
+// host:port) and resolves its configured hostmask.
+func (cfg *BasicServer) ResolveDownstreamAddr(remoteAddr string) string {
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	trimmed := host
+	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+		trimmed = trimmed[1 : len(trimmed)-1]
+	}
+	if addr, err := netip.ParseAddr(trimmed); err == nil {
+		return cfg.ResolveDownstreamHost(addr)
+	}
+	if cfg.DefaultDownstreamHostmask != "" {
+		return cfg.DefaultDownstreamHostmask
+	}
+	return host
 }

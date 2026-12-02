@@ -221,6 +221,23 @@ The following directives are supported:
 
 	By default, proxy headers received over Unix domain sockets are untrusted.
 
+*downstream-hostmask* <ip|cidr|default> <hostmask>
+	Map a downstream client IP address or CIDR range to a custom IRC hostmask
+	(or use "default" as a fallback hostmask for unmatched visitors). Can be
+	specified multiple times.
+
+	When multiple IP/CIDR rules match, the longest-prefix match wins (with the
+	first matching rule breaking ties). IPv4-mapped IPv6 addresses are unmapped
+	before matching so IPv4 rules apply consistently. If no IP/CIDR rule matches,
+	the "default" hostmask is used if configured; otherwise the raw downstream IP
+	is used.
+
+	This only masks the IRC protocol hostmask exposed to downstream clients
+	(e.g. in RPL_LOGGEDIN, synthetic JOIN/PART/NICK, WHO, and WHOIS); server
+	logs, authentication context, and _accept-proxy-ip_ checks continue using
+	the real downstream IP. Changes take effect for new downstream connections on
+	reload (SIGHUP).
+
 *max-user-networks* <limit>
 	Maximum number of enabled networks per user. By default, there is no limit.
 
