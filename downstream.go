@@ -286,6 +286,8 @@ var passthroughDownstreamCaps = map[string]string{
 
 	"draft/extended-monitor":  "",
 	"draft/message-redaction": "",
+
+	seedpoolEnhancedCap: "",
 }
 
 // permanentIsupport is the set of ISUPPORT tokens that are always passed
@@ -4191,6 +4193,7 @@ func sendNames(ctx context.Context, dc *downstreamConn, ch *upstreamChannel) {
 	for _, msg := range msgs {
 		dc.SendMessage(ctx, msg)
 	}
+	sendSPGroups(ctx, dc, ch)
 }
 
 func sanityCheckWebPushEndpoint(endpoint string) error {

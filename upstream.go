@@ -49,6 +49,8 @@ var permanentUpstreamCaps = map[string]bool{
 	"draft/account-registration": true,
 	"draft/extended-monitor":     true,
 	"draft/message-redaction":    true,
+
+	seedpoolEnhancedCap: true,
 }
 
 // storableMessageTags is the static list of message tags that will cause
@@ -99,6 +101,7 @@ type upstreamChannel struct {
 	modes        channelModes
 	creationTime string
 	Members      xirc.CaseMappingMap[*xirc.MembershipSet]
+	spGroups     *spChannelGroups
 	complete     bool
 	detachTimer  *time.Timer
 }
@@ -454,6 +457,17 @@ func (uc *upstreamConn) forwardMessage(ctx context.Context, msg *irc.Message) {
 func (uc *upstreamConn) forwardMsgByID(ctx context.Context, id uint64, msg *irc.Message) {
 	uc.forEachDownstreamByID(id, func(dc *downstreamConn) {
 		dc.SendMessage(ctx, msg)
+	})
+}
+
+func (uc *upstreamConn) forwardCapMessage(ctx context.Context, channel, capName string, msg *irc.Message) {
+	if c := uc.network.channels.Get(channel); c != nil && c.Detached {
+		return
+	}
+	uc.forEachDownstream(func(dc *downstreamConn) {
+		if dc.caps.IsEnabled(capName) {
+			dc.SendMessage(ctx, msg)
+		}
 	})
 }
 
@@ -1224,6 +1238,7 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 			if memberships != nil {
 				ch.Members.Del(msg.Prefix.Name)
 				ch.Members.Set(newNick, memberships)
+				ch.spGroups.renameNick(msg.Prefix.Name, newNick)
 				uc.appendLog(ctx, ch.Name, msg)
 			}
 		})
@@ -1367,6 +1382,7 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 					return err
 				}
 				ch.Members.Del(msg.Prefix.Name)
+				ch.spGroups.removeNick(msg.Prefix.Name)
 				if !uc.shouldCacheUserInfo(msg.Prefix.Name) {
 					uc.users.Del(msg.Prefix.Name)
 				}
@@ -1398,6 +1414,7 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 				return err
 			}
 			ch.Members.Del(user)
+			ch.spGroups.removeNick(user)
 			if !uc.shouldCacheUserInfo(user) {
 				uc.users.Del(user)
 			}
@@ -1412,6 +1429,7 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 		uc.channels.ForEach(func(_ string, ch *upstreamChannel) {
 			if ch.Members.Has(msg.Prefix.Name) {
 				ch.Members.Del(msg.Prefix.Name)
+				ch.spGroups.removeNick(msg.Prefix.Name)
 				uc.appendLog(ctx, ch.Name, msg)
 			}
 		})
@@ -1977,6 +1995,47 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 			return registrationError{msg}
 		}
 		uc.forwardMsgByID(ctx, downstreamID, msg)
+	case "SPGROUPS":
+		var channel, payload string
+		if err := parseMessageParams(msg, &channel, &payload); err != nil {
+			return err
+		}
+
+		ch := uc.channels.Get(channel)
+		if ch == nil {
+			uc.forEachDownstreamByID(downstreamID, func(dc *downstreamConn) {
+				if dc.caps.IsEnabled(seedpoolEnhancedCap) {
+					dc.SendMessage(ctx, msg)
+				}
+			})
+			return nil
+		}
+
+		groups, err := parseSPGroups(msg.Prefix, payload, uc.network.casemap)
+		if err != nil {
+			uc.logger.Printf("failed to parse SPGROUPS for %q: %v", channel, err)
+			return nil
+		}
+		ch.spGroups = groups
+
+		uc.forwardCapMessage(ctx, channel, seedpoolEnhancedCap, msg)
+	case "SPJOIN":
+		var channel, nick, group string
+		if err := parseMessageParams(msg, &channel, &nick, &group); err != nil {
+			return err
+		}
+
+		ch := uc.channels.Get(channel)
+		if ch == nil {
+			return nil
+		}
+
+		if ch.spGroups == nil {
+			ch.spGroups = newSPChannelGroups(msg.Prefix, uc.network.casemap)
+		}
+		ch.spGroups.setMember(msg.Prefix, nick, group)
+
+		uc.forwardCapMessage(ctx, channel, seedpoolEnhancedCap, msg)
 	default:
 		uc.logger.Debugf("unhandled message: %v", msg)
 		uc.forwardMsgByID(ctx, downstreamID, msg)

@@ -465,6 +465,7 @@ func (net *network) updateCasemapping(newCasemap xirc.CaseMapping) {
 		uc.channels.SetCaseMapping(newCasemap)
 		uc.channels.ForEach(func(_ string, uch *upstreamChannel) {
 			uch.Members.SetCaseMapping(newCasemap)
+			uch.spGroups.setCaseMapping(newCasemap)
 		})
 		uc.users.SetCaseMapping(newCasemap)
 		uc.monitored.SetCaseMapping(newCasemap)
