@@ -24,6 +24,14 @@ See [ext/README.md](ext/README.md) for how to add new extensions.
 
 ## Features
 
+- **Parameterized `cap=value` forwarding**:
+  - Preserves upstream IRCv3 capability values (`cap=value`) when advertising passthrough and `ext/` capabilities to CAP 302 downstream clients via `CAP LS`, `CAP NEW`, and `CAP DEL`.
+  - Extensions can optionally implement `ext.CapValueHandler` to transform or filter capability values per upstream.
+- **IRCv3 `draft/multiline`**:
+  - Negotiates `draft/multiline` (with `max-bytes`/`max-lines` values) with upstream servers and advertises it to downstream clients when supported.
+  - Handles incoming and outgoing `BATCH +ref draft/multiline` batches for `PRIVMSG` and `NOTICE`, including `draft/multiline-concat`, blank lines, `echo-message`, `labeled-response`, and `FAIL BATCH MULTILINE_*` validation errors.
+  - Automatically splits multiline messages into individual non-blank lines (with `msgid` on the first line only) for downstream clients that did not negotiate `draft/multiline`.
+  - Persists and replays multiline messages cleanly across `db`, `memory`, and `fs` message stores, including `CHATHISTORY`, `SEARCH`, and legacy backlog replay.
 - **`downstream-hostmask` (`soju.conf`)**:
   - Maps downstream client IPs, CIDRs, or a `default` fallback for unmatched visitors to custom IRC hostmasks (longest-prefix match, IPv4-mapped IPv6 unmapping, reloadable via `SIGHUP`) while preserving real client IPs in server logs and `accept-proxy-ip` checks.
 

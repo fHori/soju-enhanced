@@ -15,6 +15,7 @@ func MarshalLine(msg *irc.Message, t time.Time) string {
 	if s == "" {
 		return ""
 	}
+	s = xirc.SanitizeSingleLine(s)
 	return fmt.Sprintf("[%02d:%02d:%02d] %s", t.Hour(), t.Minute(), t.Second(), s)
 }
 

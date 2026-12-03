@@ -49,6 +49,7 @@ var permanentUpstreamCaps = map[string]bool{
 	"draft/account-registration": true,
 	"draft/extended-monitor":     true,
 	"draft/message-redaction":    true,
+	"draft/multiline":            true,
 }
 
 // storableMessageTags is the static list of message tags that will cause
@@ -123,10 +124,18 @@ func (uc *upstreamChannel) updateAutoDetach(dur time.Duration) {
 }
 
 type upstreamBatch struct {
-	Type   string
-	Params []string
-	Outer  *upstreamBatch // if not-nil, this batch is nested in Outer
-	Label  string
+	Ref        string
+	Type       string
+	Params     []string
+	Outer      *upstreamBatch // if not-nil, this batch is nested in Outer
+	Label      string
+	Prefix     *irc.Prefix
+	Tags       irc.Tags
+	Command    string
+	Target     string
+	Lines      []xirc.MultilineLine
+	TotalBytes int
+	Invalid    bool
 }
 
 type upstreamUser struct {
@@ -214,20 +223,21 @@ type upstreamConn struct {
 	availableMemberships  []xirc.Membership
 	isupport              map[string]*string
 
-	registered  bool
-	nick        string
-	username    string
-	realname    string
-	hostname    string
-	modes       userModes
-	channels    xirc.CaseMappingMap[*upstreamChannel]
-	users       xirc.CaseMappingMap[*upstreamUser]
-	caps        xirc.CapRegistry
-	batches     map[string]upstreamBatch
-	away        bool
-	account     string
-	nextLabelID uint64
-	monitored   xirc.CaseMappingMap[bool]
+	registered   bool
+	nick         string
+	username     string
+	realname     string
+	hostname     string
+	modes        userModes
+	channels     xirc.CaseMappingMap[*upstreamChannel]
+	users        xirc.CaseMappingMap[*upstreamUser]
+	caps         xirc.CapRegistry
+	batches      map[string]*upstreamBatch
+	lastBatchRef uint64
+	away         bool
+	account      string
+	nextLabelID  uint64
+	monitored    xirc.CaseMappingMap[bool]
 
 	saslClient  sasl.Client
 	saslStarted bool
@@ -368,7 +378,7 @@ func connectToUpstream(ctx context.Context, network *network) (*upstreamConn, er
 		channels:              xirc.NewCaseMappingMap[*upstreamChannel](cm),
 		users:                 xirc.NewCaseMappingMap[*upstreamUser](cm),
 		caps:                  xirc.NewCapRegistry(),
-		batches:               make(map[string]upstreamBatch),
+		batches:               make(map[string]*upstreamBatch),
 		serverPrefix:          &irc.Prefix{Name: "*"},
 		availableChannelTypes: stdChannelTypes,
 		availableStatusMsg:    "",
@@ -631,6 +641,8 @@ func (uc *upstreamConn) parseLabel(label string) (downstreamID uint64, downstrea
 }
 
 func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) error {
+	delete(msg.Tags, xirc.MultilineInternalTag)
+
 	var label string
 	if l, ok := msg.Tags["label"]; ok {
 		label = l
@@ -646,7 +658,7 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 		if !ok {
 			return fmt.Errorf("unexpected batch reference: batch was not defined: %q", batchName)
 		}
-		msgBatch = &b
+		msgBatch = b
 		if label == "" {
 			batchLabel = true
 			label = msgBatch.Label
@@ -692,6 +704,11 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 			t = time.Now()
 		}
 		msg.Tags["time"] = uc.user.FormatServerTime(t)
+	}
+
+	if msgBatch != nil && msgBatch.Type == multilineCap {
+		uc.handleUpstreamMultilineLine(msgBatch, msg)
+		return nil
 	}
 
 	switch msg.Command {
@@ -867,6 +884,11 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 			}
 			uc.handleSupportedCaps(subParams[0])
 			uc.updateCaps(ctx)
+			if uc.registered {
+				uc.forEachDownstream(func(dc *downstreamConn) {
+					dc.updateSupportedCaps(ctx)
+				})
+			}
 		case "DEL":
 			if len(subParams) < 1 {
 				return newNeedMoreParamsError(msg.Command)
@@ -874,7 +896,7 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 			caps := strings.Fields(subParams[0])
 
 			for _, c := range caps {
-				uc.caps.Del(c)
+				uc.caps.Del(strings.ToLower(c))
 			}
 
 			if uc.registered {
@@ -1150,16 +1172,36 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 			if err := parseMessageParams(msg, nil, &batchType); err != nil {
 				return err
 			}
-			label := label
-			if label == "" && msgBatch != nil {
-				label = msgBatch.Label
+			batchLbl := label
+			if batchLbl == "" && msgBatch != nil {
+				batchLbl = msgBatch.Label
 			}
-			uc.batches[tag] = upstreamBatch{
+			b := &upstreamBatch{
+				Ref:    tag,
 				Type:   batchType,
 				Params: msg.Params[2:],
 				Outer:  msgBatch,
-				Label:  label,
+				Label:  batchLbl,
 			}
+			if batchType == multilineCap {
+				if len(msg.Params) >= 3 {
+					b.Target = msg.Params[2]
+				} else {
+					b.Invalid = true
+				}
+				b.Prefix = msg.Prefix.Copy()
+				b.Tags = msg.Tags.Copy()
+				uc.batches[tag] = b
+				if downstreamID != 0 {
+					uc.forEachDownstreamByID(downstreamID, func(dc *downstreamConn) {
+						if labelCtx := downstreamLabelContextFrom(ctx, dc.id); labelCtx != nil {
+							labelCtx.label = ""
+						}
+					})
+				}
+				return nil
+			}
+			uc.batches[tag] = b
 			if downstreamID != 0 && downstreamLabel != "" {
 				uc.forEachDownstreamByID(downstreamID, func(dc *downstreamConn) {
 					if labelCtx := downstreamLabelContextFrom(ctx, dc.id); labelCtx != nil {
@@ -1177,11 +1219,15 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 			}
 		} else if strings.HasPrefix(tag, "-") {
 			tag = tag[1:]
-			if _, ok := uc.batches[tag]; !ok {
+			b, ok := uc.batches[tag]
+			if !ok {
 				return fmt.Errorf("unknown BATCH reference tag: %q", tag)
 			}
-			label := uc.batches[tag].Label
 			delete(uc.batches, tag)
+			if b.Type == multilineCap {
+				return uc.handleUpstreamMultilineBatchEnd(ctx, b)
+			}
+			label := b.Label
 
 			// BATCH - does not have @label/@batch attached to it, so downstreamID is empty.
 			// extract it back from the batch struct.

@@ -286,6 +286,7 @@ var passthroughDownstreamCaps = map[string]string{
 
 	"draft/extended-monitor":  "",
 	"draft/message-redaction": "",
+	"draft/multiline":         "",
 }
 
 // permanentIsupport is the set of ISUPPORT tokens that are always passed
@@ -396,6 +397,7 @@ type downstreamConn struct {
 	registration *downstreamRegistration // nil after RPL_WELCOME
 
 	lastBatchRef uint64
+	activeBatch  *downstreamBatch
 
 	casemap      xirc.CaseMapping
 	monitored    xirc.CaseMappingMap[struct{}]
@@ -551,11 +553,18 @@ func (dc *downstreamConn) SendMessage(ctx context.Context, msg *irc.Message) {
 				supported = dc.caps.IsEnabled("account-tag")
 			case "batch":
 				supported = dc.caps.IsEnabled("batch")
+			case multilineConcatTag:
+				supported = dc.caps.IsEnabled(multilineCap)
+			case "label":
+				supported = dc.caps.IsEnabled("labeled-response")
 			}
 			if !supported {
 				delete(msg.Tags, name)
 			}
 		}
+	} else if _, ok := msg.Tags[xirc.MultilineInternalTag]; ok {
+		msg = msg.Copy()
+		delete(msg.Tags, xirc.MultilineInternalTag)
 	}
 	if !dc.caps.IsEnabled("batch") && msg.Tags["batch"] != "" {
 		msg = msg.Copy()
@@ -670,13 +679,13 @@ func (dc *downstreamConn) SendBatch(ctx context.Context, typ string, params []st
 
 // sendMessageWithID sends an outgoing message with the specified internal ID.
 func (dc *downstreamConn) sendMessageWithID(ctx context.Context, msg *irc.Message, id string) {
-	dc.SendMessage(ctx, msg)
+	dc.deliverMessage(ctx, msg, "")
 
 	if id == "" || !dc.messageSupportsBacklog(msg) || dc.caps.IsEnabled("draft/chathistory") {
 		return
 	}
 
-	dc.sendPing(ctx, id)
+	dc.sendPing(downstreamLabelContextWith(ctx, dc.id, nil), id)
 }
 
 // advanceMessageWithID advances history to the specified message ID without
@@ -687,7 +696,7 @@ func (dc *downstreamConn) advanceMessageWithID(ctx context.Context, msg *irc.Mes
 		return
 	}
 
-	dc.sendPing(ctx, id)
+	dc.sendPing(downstreamLabelContextWith(ctx, dc.id, nil), id)
 }
 
 // ackMsgID acknowledges that a message has been received.
@@ -1256,21 +1265,23 @@ func (dc *downstreamConn) unsetSupportedCap(ctx context.Context, name string) {
 }
 
 func (dc *downstreamConn) updateSupportedCaps(ctx context.Context) {
-	supportedCaps := make(map[string]bool)
-	for cap := range passthroughDownstreamCaps {
-		supportedCaps[cap] = true
-	}
-	if uc := dc.upstream(); uc != nil {
-		for cap, supported := range supportedCaps {
-			supportedCaps[cap] = supported && uc.caps.IsEnabled(cap)
-		}
-	}
-
-	for cap, supported := range supportedCaps {
-		if supported {
-			dc.setSupportedCap(ctx, cap, passthroughDownstreamCaps[cap])
-		} else {
+	uc := dc.upstream()
+	for cap, defaultVal := range passthroughDownstreamCaps {
+		if uc != nil {
+			if !uc.caps.IsEnabled(cap) {
+				dc.unsetSupportedCap(ctx, cap)
+				continue
+			}
+			val, ok := resolvePassthroughCapValue(uc, cap)
+			if ok {
+				dc.setSupportedCap(ctx, cap, val)
+			} else {
+				dc.unsetSupportedCap(ctx, cap)
+			}
+		} else if cap == multilineCap {
 			dc.unsetSupportedCap(ctx, cap)
+		} else {
+			dc.setSupportedCap(ctx, cap, defaultVal)
 		}
 	}
 
@@ -1909,8 +1920,7 @@ func (dc *downstreamConn) sendTargetBacklog(ctx context.Context, net *network, t
 					dc.relayDetachedMessage(ctx, net, msg)
 				}
 			} else {
-				msg.Tags["batch"] = batchRef
-				dc.SendMessage(ctx, msg)
+				dc.deliverMessage(ctx, msg, batchRef)
 			}
 		}
 	})
@@ -1980,7 +1990,13 @@ func (dc *downstreamConn) runUntilRegistered() error {
 }
 
 func (dc *downstreamConn) handleMessageRegistered(ctx context.Context, msg *irc.Message) error {
+	if dc.activeBatch != nil && msg.Command != "BATCH" {
+		return dc.handleActiveBatchLine(ctx, msg)
+	}
+
 	switch msg.Command {
+	case "BATCH":
+		return dc.handleBatch(ctx, msg)
 	case "CAP":
 		return dc.handleCap(ctx, msg)
 	case "PING":
@@ -3260,8 +3276,7 @@ func (dc *downstreamConn) handleMessageRegistered(ctx context.Context, msg *irc.
 
 		dc.SendBatch(ctx, "chathistory", []string{target}, nil, func(batchRef string) {
 			for _, msg := range history {
-				msg.Tags["batch"] = batchRef
-				dc.SendMessage(ctx, msg)
+				dc.deliverMessage(ctx, msg, batchRef)
 			}
 		})
 	case "READ", "MARKREAD":
@@ -3455,8 +3470,7 @@ func (dc *downstreamConn) handleMessageRegistered(ctx context.Context, msg *irc.
 
 		dc.SendBatch(ctx, "soju.im/search", nil, nil, func(batchRef string) {
 			for _, msg := range messages {
-				msg.Tags["batch"] = batchRef
-				dc.SendMessage(ctx, msg)
+				dc.deliverMessage(ctx, msg, batchRef)
 			}
 		})
 	case "CLIENTCERT":

@@ -32,6 +32,7 @@ type Upstream interface {
 	IsChannelDetached(name string) bool
 	CaseMapping() xirc.CaseMapping
 	ServerPrefix() *irc.Prefix
+	CapValue(name string) (string, bool)
 	ForEachDownstream(f func(dc Downstream))
 	ForEachDownstreamByID(id uint64, f func(dc Downstream))
 	SendMessage(ctx context.Context, msg *irc.Message)
@@ -42,6 +43,13 @@ type Upstream interface {
 type Extension interface {
 	Name() string
 	Caps() []string
+}
+
+// CapValueHandler optionally transforms or filters an upstream capability's
+// value before advertising it to downstream clients. Returning ok=false
+// withdraws the capability downstream (CAP DEL).
+type CapValueHandler interface {
+	CapValue(capName, upstreamValue string) (downstreamValue string, ok bool)
 }
 
 // UpstreamHandler handles custom messages received from an upstream server.

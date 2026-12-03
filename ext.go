@@ -12,17 +12,33 @@ import (
 	"codeberg.org/emersion/soju/xirc"
 )
 
+var extCapOwners = make(map[string]ext.Extension)
+
 func init() {
 	for _, e := range ext.All() {
-		for _, capName := range e.Caps() {
-			capName = strings.ToLower(capName)
-			if _, core := permanentDownstreamCaps[capName]; core {
-				panic(fmt.Sprintf("ext: extension %q cannot override core cap %q", e.Name(), capName))
-			}
-			permanentUpstreamCaps[capName] = true
-			passthroughDownstreamCaps[capName] = ""
+		registerExtensionCaps(e)
+	}
+}
+
+func registerExtensionCaps(e ext.Extension) {
+	for _, capName := range e.Caps() {
+		capName = strings.ToLower(capName)
+		if _, core := permanentDownstreamCaps[capName]; core {
+			panic(fmt.Sprintf("ext: extension %q cannot override core cap %q", e.Name(), capName))
+		}
+		permanentUpstreamCaps[capName] = true
+		passthroughDownstreamCaps[capName] = ""
+		extCapOwners[capName] = e
+	}
+}
+
+func extCapValue(capName, upstreamValue string) (string, bool) {
+	if e, ok := extCapOwners[capName]; ok {
+		if h, ok := e.(ext.CapValueHandler); ok {
+			return h.CapValue(capName, upstreamValue)
 		}
 	}
+	return upstreamValue, true
 }
 
 type downstreamAdapter struct {
@@ -94,6 +110,14 @@ func (a upstreamAdapter) CaseMapping() xirc.CaseMapping {
 
 func (a upstreamAdapter) ServerPrefix() *irc.Prefix {
 	return a.uc.serverPrefix
+}
+
+func (a upstreamAdapter) CapValue(name string) (string, bool) {
+	name = strings.ToLower(name)
+	if !a.uc.caps.IsEnabled(name) {
+		return "", false
+	}
+	return a.uc.caps.Available[name], true
 }
 
 func (a upstreamAdapter) ForEachDownstream(f func(dc ext.Downstream)) {

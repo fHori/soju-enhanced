@@ -153,8 +153,26 @@ func (ms *fsMessageStore) Append(ctx context.Context, network *database.Network,
 		t = time.Now()
 	}
 
-	s := znclog.MarshalLine(msg, t)
-	if s == "" {
+	var formattedLines []string
+	if lines, ok := xirc.DecodeMultilineLines(msg.Tags[xirc.MultilineInternalTag]); ok && len(msg.Params) >= 1 {
+		for _, line := range lines {
+			if line.Text == "" {
+				continue
+			}
+			lineMsg := &irc.Message{
+				Tags:    msg.Tags,
+				Prefix:  msg.Prefix,
+				Command: msg.Command,
+				Params:  []string{msg.Params[0], line.Text},
+			}
+			if s := znclog.MarshalLine(lineMsg, t); s != "" {
+				formattedLines = append(formattedLines, s)
+			}
+		}
+	} else if s := znclog.MarshalLine(msg, t); s != "" {
+		formattedLines = []string{s}
+	}
+	if len(formattedLines) == 0 {
 		return "", nil
 	}
 
@@ -198,14 +216,19 @@ func (ms *fsMessageStore) Append(ctx context.Context, network *database.Network,
 		}
 	}
 
-	msgID, err := nextFSMsgID(network, entity, t, f.File)
-	if err != nil {
-		return "", fmt.Errorf("failed to generate message ID: %v", err)
-	}
+	var msgID string
+	for i, s := range formattedLines {
+		if i == len(formattedLines)-1 {
+			var err error
+			msgID, err = nextFSMsgID(network, entity, t, f.File)
+			if err != nil {
+				return "", fmt.Errorf("failed to generate message ID: %v", err)
+			}
+		}
 
-	_, err = fmt.Fprintf(f, "%s\n", s)
-	if err != nil {
-		return "", fmt.Errorf("failed to log message to %q: %v", f.Name(), err)
+		if _, err := fmt.Fprintf(f, "%s\n", s); err != nil {
+			return "", fmt.Errorf("failed to log message to %q: %v", f.Name(), err)
+		}
 	}
 
 	return msgID, nil
