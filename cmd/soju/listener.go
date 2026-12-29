@@ -181,9 +181,11 @@ func listenAll(ctx context.Context, lc listenConfig, network, address string) (n
 		return nil, err
 	}
 
+	ip := net.ParseIP(host)
 	var targets []net.IP
-	if host == "" {
-		// Wildcard: bind both address families explicitly.
+	if host == "" || ip.Equal(net.IPv6unspecified) {
+		// Wildcard: bind both address families explicitly. This includes "::",
+		// which net.Listen treats as both families too.
 		hasIPv4, hasIPv6, err := probeAvailableInterfaces()
 		if err != nil {
 			return nil, err
@@ -194,7 +196,7 @@ func listenAll(ctx context.Context, lc listenConfig, network, address string) (n
 		if hasIPv6 {
 			targets = append(targets, net.ParseIP("::"))
 		}
-	} else if ip := net.ParseIP(host); ip != nil {
+	} else if ip != nil {
 		targets = []net.IP{ip}
 	} else {
 		// Hostname: resolve it and bind every returned address.
