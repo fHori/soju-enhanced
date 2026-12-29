@@ -49,6 +49,7 @@ var permanentUpstreamCaps = map[string]bool{
 	"draft/account-registration": true,
 	"draft/extended-monitor":     true,
 	"draft/message-redaction":    true,
+	"draft/metadata-2":           true,
 	"draft/multiline":            true,
 }
 
@@ -136,6 +137,7 @@ type upstreamBatch struct {
 	Lines      []xirc.MultilineLine
 	TotalBytes int
 	Invalid    bool
+	Metadata   []metadataUpdate
 }
 
 type upstreamUser struct {
@@ -223,21 +225,25 @@ type upstreamConn struct {
 	availableMemberships  []xirc.Membership
 	isupport              map[string]*string
 
-	registered   bool
-	nick         string
-	username     string
-	realname     string
-	hostname     string
-	modes        userModes
-	channels     xirc.CaseMappingMap[*upstreamChannel]
-	users        xirc.CaseMappingMap[*upstreamUser]
-	caps         xirc.CapRegistry
-	batches      map[string]*upstreamBatch
-	lastBatchRef uint64
-	away         bool
-	account      string
-	nextLabelID  uint64
-	monitored    xirc.CaseMappingMap[bool]
+	registered bool
+	nick       string
+	username   string
+	realname   string
+	hostname   string
+	modes      userModes
+	channels   xirc.CaseMappingMap[*upstreamChannel]
+	users      xirc.CaseMappingMap[*upstreamUser]
+	// Metadata by target (user or channel), then key
+	metadata xirc.CaseMappingMap[map[string]string]
+	// Number of times the server has delayed a metadata synchronization, by target
+	metadataSyncs map[string]int
+	caps          xirc.CapRegistry
+	batches       map[string]*upstreamBatch
+	lastBatchRef  uint64
+	away          bool
+	account       string
+	nextLabelID   uint64
+	monitored     xirc.CaseMappingMap[bool]
 
 	saslClient  sasl.Client
 	saslStarted bool
@@ -377,6 +383,8 @@ func connectToUpstream(ctx context.Context, network *network) (*upstreamConn, er
 		user:                  network.user,
 		channels:              xirc.NewCaseMappingMap[*upstreamChannel](cm),
 		users:                 xirc.NewCaseMappingMap[*upstreamUser](cm),
+		metadata:              xirc.NewCaseMappingMap[map[string]string](cm),
+		metadataSyncs:         make(map[string]int),
 		caps:                  xirc.NewCapRegistry(),
 		batches:               make(map[string]*upstreamBatch),
 		serverPrefix:          &irc.Prefix{Name: "*"},
@@ -1056,6 +1064,10 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 		uc.registered = true
 		uc.serverPrefix = msg.Prefix
 		uc.logger.Printf("connection registered with nick %q", uc.nick)
+
+		if uc.metadataEnabled() {
+			uc.subscribeMetadata(ctx)
+		}
 	case irc.RPL_MYINFO:
 		if err := parseMessageParams(msg, nil, &uc.serverName, nil, &uc.availableUserModes, nil); err != nil {
 			return err
@@ -1227,6 +1239,7 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 			if b.Type == multilineCap {
 				return uc.handleUpstreamMultilineBatchEnd(ctx, b)
 			}
+			uc.handleMetadataBatchEnd(ctx, b)
 			label := b.Label
 
 			// BATCH - does not have @label/@batch attached to it, so downstreamID is empty.
@@ -1279,6 +1292,7 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 		uc.cacheUserInfo(msg.Prefix.Name, &upstreamUser{
 			Nickname: newNick,
 		})
+		uc.renameMetadata(msg.Prefix.Name, newNick)
 
 		if !me {
 			uc.forwardMessage(ctx, msg)
@@ -1402,10 +1416,11 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 				uc.logger.Printf("parted channel %q", ch)
 				if uch := uc.channels.Get(ch); uch != nil {
 					uc.channels.Del(ch)
+					uc.metadata.Del(ch)
 					uch.updateAutoDetach(0)
 					uch.Members.ForEach(func(nick string, memberships *xirc.MembershipSet) {
 						if !uc.shouldCacheUserInfo(nick) {
-							uc.users.Del(nick)
+							uc.forgetUser(nick)
 						}
 					})
 				}
@@ -1417,7 +1432,7 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 				ch.Members.Del(msg.Prefix.Name)
 				extOnRemoveMember(ch, msg.Prefix.Name)
 				if !uc.shouldCacheUserInfo(msg.Prefix.Name) {
-					uc.users.Del(msg.Prefix.Name)
+					uc.forgetUser(msg.Prefix.Name)
 				}
 			}
 
@@ -1435,9 +1450,10 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 			uc.logger.Printf("kicked from channel %q by %s", channel, msg.Prefix.Name)
 			if uch := uc.channels.Get(channel); uch != nil {
 				uc.channels.Del(channel)
+				uc.metadata.Del(channel)
 				uch.Members.ForEach(func(nick string, memberships *xirc.MembershipSet) {
 					if !uc.shouldCacheUserInfo(nick) {
-						uc.users.Del(nick)
+						uc.forgetUser(nick)
 					}
 				})
 			}
@@ -1449,7 +1465,7 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 			ch.Members.Del(user)
 			extOnRemoveMember(ch, user)
 			if !uc.shouldCacheUserInfo(user) {
-				uc.users.Del(user)
+				uc.forgetUser(user)
 			}
 		}
 
@@ -1467,7 +1483,7 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 			}
 		})
 
-		uc.users.Del(msg.Prefix.Name)
+		uc.forgetUser(msg.Prefix.Name)
 
 		if msg.Prefix.Name != uc.nick {
 			uc.forwardMessage(ctx, msg)
@@ -1965,11 +1981,23 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 			return registrationError{msg}
 		}
 
+		if command == "METADATA" && downstreamID == 0 && uc.caps.IsEnabled("labeled-response") {
+			// Reply to one of our own commands
+			uc.logger.Printf("metadata command failed: %v", msg)
+			return nil
+		}
+
 		if dc, _ := uc.dequeueCommand(command); dc != nil && downstreamID == 0 {
 			downstreamID = dc.id
 		}
 
 		uc.forwardMsgByID(ctx, downstreamID, msg)
+	case "METADATA", xirc.RPL_KEYVALUE, xirc.RPL_KEYNOTSET:
+		return uc.handleMetadata(ctx, downstreamID, msgBatch, msg)
+	case xirc.RPL_METADATASYNCLATER:
+		return uc.handleMetadataSyncLater(msg)
+	case xirc.RPL_METADATASUBOK, xirc.RPL_METADATAUNSUBOK, xirc.RPL_METADATASUBS:
+		// Ignore: soju handles the subscriptions of downstream connections
 	case "ACK":
 		// Ignore
 	case irc.RPL_NOWAWAY, irc.RPL_UNAWAY:
@@ -2187,6 +2215,10 @@ func (uc *upstreamConn) handleCapAck(ctx context.Context, name string, ok bool) 
 			Command: "AUTHENTICATE",
 			Params:  []string{auth.Mechanism},
 		})
+	case metadataCap:
+		if ok && uc.registered {
+			uc.subscribeMetadata(ctx)
+		}
 	case "echo-message":
 	default:
 		if permanentUpstreamCaps[name] {
@@ -2495,7 +2527,7 @@ func (uc *upstreamConn) updateMonitor(ctx context.Context) {
 	for _, target := range removeList {
 		uc.monitored.Del(target)
 		if !uc.shouldCacheUserInfo(target) {
-			uc.users.Del(target)
+			uc.forgetUser(target)
 		}
 	}
 }
