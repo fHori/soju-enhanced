@@ -956,6 +956,7 @@ func (u *user) handleUpstreamDisconnected(ctx context.Context, uc *upstreamConn)
 	uc.forEachDownstream(func(dc *downstreamConn) {
 		dc.updateSupportedCaps(ctx)
 	})
+	uc.clearMetadata(ctx)
 
 	// If the network has been removed, don't send a state change notification
 	found := false
