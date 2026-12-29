@@ -60,6 +60,7 @@ type serviceCommand struct {
 
 func sendServiceNOTICE(ctx context.Context, dc *downstreamConn, text string) {
 	dc.SendMessage(ctx, &irc.Message{
+		Tags:    irc.Tags{"time": dc.user.FormatServerTime(time.Now())},
 		Prefix:  servicePrefix,
 		Command: "NOTICE",
 		Params:  []string{dc.nick, text},
@@ -68,6 +69,7 @@ func sendServiceNOTICE(ctx context.Context, dc *downstreamConn, text string) {
 
 func sendServicePRIVMSG(ctx context.Context, dc *downstreamConn, text string) {
 	dc.SendMessage(ctx, &irc.Message{
+		Tags:    irc.Tags{"time": dc.user.FormatServerTime(time.Now())},
 		Prefix:  servicePrefix,
 		Command: "PRIVMSG",
 		Params:  []string{dc.nick, text},

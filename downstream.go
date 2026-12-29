@@ -4006,15 +4006,17 @@ func (dc *downstreamConn) setMessageTargetMetadata(ctx context.Context, target s
 			})
 			continue
 		}
-		var mv string
-		var ok bool
+		var (
+			mv string
+			ok bool
+		)
 		switch k {
 		case "soju.im/pinned":
-			mt.Pinned, mv, ok = parseMessageTargetMetadataBool(v)
+			mv, ok = parseMessageTargetMetadataBool(v, &mt.Pinned)
 		case "soju.im/muted":
-			mt.Muted, mv, ok = parseMessageTargetMetadataBool(v)
+			mv, ok = parseMessageTargetMetadataBool(v, &mt.Muted)
 		case "soju.im/blocked":
-			mt.Blocked, mv, ok = parseMessageTargetMetadataBool(v)
+			mv, ok = parseMessageTargetMetadataBool(v, &mt.Blocked)
 		default:
 			dc.SendMessage(ctx, &irc.Message{
 				Tags:    tags,
@@ -4045,17 +4047,20 @@ func (dc *downstreamConn) setMessageTargetMetadata(ctx context.Context, target s
 	}
 }
 
-func parseMessageTargetMetadataBool(v *string) (b bool, s string, ok bool) {
+func parseMessageTargetMetadataBool(v *string, out *bool) (s string, ok bool) {
 	if v == nil {
-		return false, "0", true
+		*out = false
+		return "0", true
 	}
 	if *v == "1" {
-		return true, "1", true
+		*out = true
+		return "1", true
 	}
 	if *v == "0" {
-		return false, "0", true
+		*out = false
+		return "0", true
 	}
-	return false, "", false
+	return "", false
 }
 
 func getMessageTargetMetadata(mt *database.MessageTarget) map[string]string {
