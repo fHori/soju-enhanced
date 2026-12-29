@@ -32,6 +32,10 @@ See [ext/README.md](ext/README.md) for how to add new extensions.
   - Handles incoming and outgoing `BATCH +ref draft/multiline` batches for `PRIVMSG` and `NOTICE`, including `draft/multiline-concat`, blank lines, `echo-message`, `labeled-response`, and `FAIL BATCH MULTILINE_*` validation errors.
   - Automatically splits multiline messages into individual non-blank lines (with `msgid` on the first line only) for downstream clients that did not negotiate `draft/multiline`.
   - Persists and replays multiline messages cleanly across `db`, `memory`, and `fs` message stores, including `CHATHISTORY`, `SEARCH`, and legacy backlog replay.
+- **IRCv3 `draft/metadata-2`**:
+  - Subscribes to `avatar`, `display-name`, `pronouns`, `status`, `bot`, `homepage` and `color` on upstream servers that support metadata, and relays them to downstream clients that subscribe.
+  - Keeps the current values for users and channels in view, and sends them when a client subscribes or a channel is attached.
+  - Forwards `SET`, `CLEAR` (own user) and `GET` of anything not cached to the upstream server. `soju.im/*` keys stay local.
 - **`downstream-hostmask` (`soju.conf`)**:
   - Maps downstream client IPs, CIDRs, or a `default` fallback for unmatched visitors to custom IRC hostmasks (longest-prefix match, IPv4-mapped IPv6 unmapping, reloadable via `SIGHUP`) while preserving real client IPs in server logs and `accept-proxy-ip` checks.
 

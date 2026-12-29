@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1284,6 +1286,8 @@ func (dc *downstreamConn) updateSupportedCaps(ctx context.Context) {
 			dc.setSupportedCap(ctx, cap, defaultVal)
 		}
 	}
+
+	dc.setSupportedCap(ctx, metadataCap, downstreamMetadataCapValue(dc.upstream()))
 
 	if uc := dc.upstream(); uc != nil && uc.supportsSASL("PLAIN") {
 		dc.setSupportedCap(ctx, "sasl", "PLAIN,ANONYMOUS")
@@ -3010,6 +3014,9 @@ func (dc *downstreamConn) handleMessageRegistered(ctx context.Context, msg *irc.
 		if handled, err := dc.handleMetadataSub(ctx, msg); handled {
 			return err
 		}
+		if dc.forwardMetadataCommand(ctx, target, subcommand, msg) {
+			return nil
+		}
 		var mt *database.MessageTarget
 		if dc.network != nil && target != "*" {
 			targetCM := dc.network.casemap(target)
@@ -3025,10 +3032,12 @@ func (dc *downstreamConn) handleMessageRegistered(ctx context.Context, msg *irc.
 		}
 		switch subcommand {
 		case "LIST", "GET":
-			var m map[string]string
+			m := make(map[string]string)
 			if mt != nil {
 				m = getMessageTargetMetadata(mt)
 			}
+			cached, upstreamMetadata := dc.cachedMetadata(target)
+			maps.Copy(m, cached)
 			switch subcommand {
 			case "LIST":
 				dc.SendBatch(ctx, "metadata", nil, nil, func(batchRef string) {
@@ -3050,6 +3059,12 @@ func (dc *downstreamConn) handleMessageRegistered(ctx context.Context, msg *irc.
 								Tags:    irc.Tags{"batch": batchRef},
 								Command: xirc.RPL_KEYVALUE,
 								Params:  []string{"*", target, k, "*", v},
+							})
+						} else if upstreamMetadata && slices.Contains(upstreamMetadataKeys, k) {
+							dc.SendMessage(ctx, &irc.Message{
+								Tags:    irc.Tags{"batch": batchRef},
+								Command: xirc.RPL_KEYNOTSET,
+								Params:  []string{"*", target, k, "key not set"},
 							})
 						} else {
 							dc.SendMessage(ctx, &irc.Message{
@@ -3896,12 +3911,19 @@ func (dc *downstreamConn) handleMetadataSub(ctx context.Context, msg *irc.Messag
 	}
 	switch subcommand {
 	case "SUB", "UNSUB":
+		var upstreamKeys []string
 		for _, k := range msg.Params[2:] {
 			k = strings.ToLower(k)
-			switch k {
-			case "soju.im/pinned":
-			case "soju.im/muted":
-			case "soju.im/blocked":
+			switch {
+			case k == "soju.im/pinned":
+			case k == "soju.im/muted":
+			case k == "soju.im/blocked":
+			case slices.Contains(upstreamMetadataKeys, k) && (dc.network != nil || !dc.registered):
+				// Accepted even if the upstream server doesn't support metadata
+				// (yet): it can reconnect at any time
+				if subcommand == "SUB" {
+					upstreamKeys = append(upstreamKeys, k)
+				}
 			default:
 				dc.SendMessage(ctx, &irc.Message{
 					Command: "FAIL",
@@ -3916,7 +3938,7 @@ func (dc *downstreamConn) handleMetadataSub(ctx context.Context, msg *irc.Messag
 				// Technically we are only required to send the METADATA of channels we are joined to, and users
 				// we are sharing a channel with or are MONITOR-ing, but it is easier to send all METADATA we are
 				// aware of, and the spec guarantees that servers MAY send these messages at any time.
-				if net := dc.network; net != nil {
+				if net := dc.network; net != nil && strings.HasPrefix(k, metadataLocalPrefix) {
 					messageTargets, err := dc.srv.db.ListMessageTargets(ctx, dc.network.ID)
 					if err != nil {
 						dc.logger.Printf("failed to list message targets for METADATA SUB: %v", err)
@@ -3949,6 +3971,7 @@ func (dc *downstreamConn) handleMetadataSub(ctx context.Context, msg *irc.Messag
 				})
 			}
 		}
+		dc.sendCachedMetadata(ctx, upstreamKeys)
 		return true, nil
 	case "SUBS":
 		for k := range dc.metadataSubs {
@@ -4178,6 +4201,8 @@ func forwardChannel(ctx context.Context, dc *downstreamConn, ch *upstreamChannel
 	if !dc.caps.IsEnabled("soju.im/no-implicit-names") && !dc.caps.IsEnabled("no-implicit-names") && !dc.caps.IsEnabled("draft/no-implicit-names") {
 		sendNames(ctx, dc, ch)
 	}
+
+	dc.sendChannelMetadata(ctx, ch)
 }
 
 func sendTopic(ctx context.Context, dc *downstreamConn, ch *upstreamChannel) {

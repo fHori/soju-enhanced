@@ -39,10 +39,12 @@ const (
 	RPL_WHOISBOT = "335"
 
 	// https://ircv3.net/specs/extensions/metadata
-	RPL_KEYVALUE        = "761"
-	RPL_METADATASUBOK   = "770"
-	RPL_METADATAUNSUBOK = "771"
-	RPL_METADATASUBS    = "772"
+	RPL_KEYVALUE          = "761"
+	RPL_KEYNOTSET         = "766"
+	RPL_METADATASUBOK     = "770"
+	RPL_METADATAUNSUBOK   = "771"
+	RPL_METADATASUBS      = "772"
+	RPL_METADATASYNCLATER = "774"
 )
 
 // The server-time layout, as defined in the IRCv3 spec.

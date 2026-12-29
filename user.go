@@ -468,6 +468,7 @@ func (net *network) updateCasemapping(newCasemap xirc.CaseMapping) {
 			extOnCaseMapping(uch, newCasemap)
 		})
 		uc.users.SetCaseMapping(newCasemap)
+		uc.metadata.SetCaseMapping(newCasemap)
 		uc.monitored.SetCaseMapping(newCasemap)
 	}
 	net.forEachDownstream(func(dc *downstreamConn) {
@@ -897,6 +898,8 @@ func (u *user) run() {
 			}
 		case eventTryRegainNick:
 			e.uc.tryRegainNick(ctx, e.nick)
+		case eventMetadataSync:
+			e.uc.syncMetadata(ctx, e.target)
 		case eventUserRun:
 			err := handleServiceCommand(&serviceContext{
 				Context: ctx,
