@@ -105,6 +105,40 @@ func (uc *upstreamConn) subscribeMetadata(ctx context.Context) {
 	})
 }
 
+// handleMetadataSubs handles RPL_METADATASUBOK, RPL_METADATAUNSUBOK and
+// RPL_METADATASUBS.
+func (uc *upstreamConn) handleMetadataSubs(msg *irc.Message) {
+	if len(msg.Params) < 2 {
+		return
+	}
+	for _, param := range msg.Params[1:] {
+		// Some servers send all keys in a single parameter
+		for _, k := range strings.Fields(param) {
+			if msg.Command == xirc.RPL_METADATAUNSUBOK {
+				delete(uc.metadataSubs, strings.ToLower(k))
+			} else {
+				uc.metadataSubs[strings.ToLower(k)] = true
+			}
+		}
+	}
+}
+
+// clearMetadata tells clients that everything cached is gone. It must be called
+// when the connection is lost: changes are missed from then on, and the server
+// sends everything again once reconnected.
+func (uc *upstreamConn) clearMetadata(ctx context.Context) {
+	var updates []metadataUpdate
+	uc.metadata.ForEach(func(target string, m map[string]string) {
+		for k := range m {
+			updates = append(updates, metadataUpdate{target: target, key: k})
+		}
+	})
+	uc.metadata = xirc.NewCaseMappingMap[map[string]string](uc.network.casemap)
+	uc.forEachDownstream(func(dc *downstreamConn) {
+		dc.sendMetadataUpdates(ctx, updates)
+	})
+}
+
 // knowsMetadata returns whether the cache is kept up-to-date for a target.
 func (uc *upstreamConn) knowsMetadata(target string) bool {
 	return uc.channels.Has(target) || uc.shouldCacheUserInfo(target)
@@ -332,14 +366,15 @@ func (dc *downstreamConn) forwardMetadataCommand(ctx context.Context, target, su
 		if !uc.caps.IsEnabled("labeled-response") || len(msg.Params) < 3 {
 			return false
 		}
-		known := target == "*" || uc.knowsMetadata(target)
+		// Servers may not send the metadata of users who are only monitored
+		known := target == "*" || uc.isOurNick(target) || uc.channels.Has(target) || uc.sharesChannel(target)
 		cached := true
 		for _, k := range msg.Params[2:] {
 			k = strings.ToLower(k)
 			if strings.HasPrefix(k, metadataLocalPrefix) {
 				return false
 			}
-			cached = cached && slices.Contains(upstreamMetadataKeys, k)
+			cached = cached && uc.metadataSubs[k]
 		}
 		if known && cached {
 			return false

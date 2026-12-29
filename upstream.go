@@ -235,6 +235,8 @@ type upstreamConn struct {
 	users      xirc.CaseMappingMap[*upstreamUser]
 	// Metadata by target (user or channel), then key
 	metadata xirc.CaseMappingMap[map[string]string]
+	// Metadata keys the server has accepted our subscription for
+	metadataSubs map[string]bool
 	// Number of times the server has delayed a metadata synchronization, by target
 	metadataSyncs map[string]int
 	caps          xirc.CapRegistry
@@ -384,6 +386,7 @@ func connectToUpstream(ctx context.Context, network *network) (*upstreamConn, er
 		channels:              xirc.NewCaseMappingMap[*upstreamChannel](cm),
 		users:                 xirc.NewCaseMappingMap[*upstreamUser](cm),
 		metadata:              xirc.NewCaseMappingMap[map[string]string](cm),
+		metadataSubs:          make(map[string]bool),
 		metadataSyncs:         make(map[string]int),
 		caps:                  xirc.NewCapRegistry(),
 		batches:               make(map[string]*upstreamBatch),
@@ -1858,6 +1861,10 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 		for _, target := range targets {
 			prefix := irc.ParsePrefix(target)
 			uc.monitored.Set(prefix.Name, online)
+			if !online {
+				// The next user of the nick may be someone else
+				uc.metadata.Del(prefix.Name)
+			}
 		}
 
 		// Check if the nick we want is now free
@@ -1997,7 +2004,8 @@ func (uc *upstreamConn) handleMessage(ctx context.Context, msg *irc.Message) err
 	case xirc.RPL_METADATASYNCLATER:
 		return uc.handleMetadataSyncLater(msg)
 	case xirc.RPL_METADATASUBOK, xirc.RPL_METADATAUNSUBOK, xirc.RPL_METADATASUBS:
-		// Ignore: soju handles the subscriptions of downstream connections
+		// Not forwarded: soju handles the subscriptions of downstream connections
+		uc.handleMetadataSubs(msg)
 	case "ACK":
 		// Ignore
 	case irc.RPL_NOWAWAY, irc.RPL_UNAWAY:
@@ -2668,9 +2676,10 @@ func (uc *upstreamConn) shouldCacheUserInfo(nick string) bool {
 		return true
 	}
 	// keep the cached user info only if we MONITOR it, or we share a channel with them
-	if uc.monitored.Has(nick) {
-		return true
-	}
+	return uc.monitored.Has(nick) || uc.sharesChannel(nick)
+}
+
+func (uc *upstreamConn) sharesChannel(nick string) bool {
 	found := false
 	uc.channels.ForEach(func(_ string, ch *upstreamChannel) {
 		found = found || ch.Members.Has(nick)

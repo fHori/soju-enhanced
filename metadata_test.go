@@ -49,6 +49,7 @@ func TestUpstreamMetadata(t *testing.T) {
 	}
 
 	send(
+		":srv 770 "+testUsername+" avatar display-name",
 		":"+testUsername+"!u@h JOIN #chan",
 		":srv 353 "+testUsername+" = #chan :"+testUsername+" alice bob",
 		":srv 366 "+testUsername+" #chan :End",
@@ -121,6 +122,17 @@ func TestUpstreamMetadata(t *testing.T) {
 		t.Fatalf("unexpected GET reply: %v", msgs)
 	}
 
+	// Keys the server refused to subscribe us to are looked up upstream
+	other.WriteMessage(&irc.Message{Command: "METADATA", Params: []string{"carol", "GET", "pronouns"}})
+	pronouns := expectMessage(t, uc, "METADATA")
+	if !slices.Equal(pronouns.Params, []string{"carol", "GET", "pronouns"}) {
+		t.Fatalf("unexpected upstream GET: %v", pronouns)
+	}
+	send("@label=" + pronouns.Tags["label"] + " :srv 761 " + testUsername + " carol pronouns * she/her")
+	if msgs = roundtrip(t, other); len(metadataParams(msgs, "761", "pronouns")) != 1 {
+		t.Fatalf("expected a reply to GET, got %v", msgs)
+	}
+
 	// Setting a key goes upstream; the other clients are told about it
 	other.WriteMessage(&irc.Message{Command: "METADATA", Params: []string{"*", "SET", "avatar", "https://example.org/me.png"}})
 	set := expectMessage(t, uc, "METADATA")
@@ -155,6 +167,34 @@ func TestUpstreamMetadata(t *testing.T) {
 	msgs = do(dc, "*", "SUB", "avatar")
 	if l := metadataParams(msgs, "METADATA", "avatar"); len(l) != 1 || l[0][0] != testUsername {
 		t.Fatalf("expected only our own avatar to be left, got %v", l)
+	}
+
+	// Users who are only monitored are looked up, and forgotten once offline
+	send(":srv 730 "+testUsername+" :erin!u@h", ":srv METADATA erin avatar * https://example.org/erin.png")
+	send(":srv 731 " + testUsername + " :erin")
+	roundtrip(t, dc)
+	dc.WriteMessage(&irc.Message{Command: "METADATA", Params: []string{"erin", "GET", "avatar"}})
+	get = expectMessage(t, uc, "METADATA")
+	if !slices.Equal(get.Params, []string{"erin", "GET", "avatar"}) {
+		t.Fatalf("unexpected upstream GET: %v", get)
+	}
+	do(dc, "*", "UNSUB", "avatar")
+	msgs = do(dc, "*", "SUB", "avatar")
+	if l := metadataParams(msgs, "METADATA", "avatar"); len(l) != 1 {
+		t.Fatalf("expected the offline user to be forgotten, got %v", l)
+	}
+
+	// Clients hear that everything is gone when the connection is lost
+	uc.Close()
+	var removed *irc.Message
+	for removed == nil || removed.Command != "METADATA" {
+		var err error
+		if removed, err = dc.ReadMessage(); err != nil {
+			t.Fatalf("expected our avatar to be removed: %v", err)
+		}
+	}
+	if !slices.Equal(removed.Params, []string{testUsername, "avatar", "*"}) {
+		t.Fatalf("expected our avatar to be removed, got %v", removed)
 	}
 }
 
